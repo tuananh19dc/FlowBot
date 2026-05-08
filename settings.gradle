@@ -1,0 +1,24 @@
+// ═══════════════════════════════════════════════════════════════════
+//  settings.gradle (Project Settings)
+//  FlowBot — Word Connect Automation Bot
+// ═══════════════════════════════════════════════════════════════════
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+include ':app'
+
+// Không có module 'app' - source code nằm trực tiếp ở root

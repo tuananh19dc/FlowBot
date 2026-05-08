@@ -1,0 +1,81 @@
+// ═══════════════════════════════════════════════════════════════════
+//  build.gradle (Module: app)
+//  FlowBot — Word Connect Automation Bot
+// ═══════════════════════════════════════════════════════════════════
+
+plugins {
+    id 'com.android.application'
+    id 'kotlin-android'
+}
+
+android {
+    namespace 'com.example.flowbot'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.example.flowbot"
+        minSdk 26          // GestureDescription requires API 24+; we use 26 for stability
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+
+        // Ensure dictionary file is not compressed (fast stream open at runtime)
+        aaptOptions {
+            noCompress "txt"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            debuggable true
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        viewBinding true   // Optional — enables ViewBinding for any future XML layouts
+    }
+}
+
+dependencies {
+    // ── AndroidX core ──
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.11.0'
+
+    // ── Coroutines (used in DictionaryEngine + GestureDispatcher) ──
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+
+    // ── Lifecycle (ViewModel / LiveData — optional, for future MVVM refactor) ──
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.7.0'
+    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.7.0'
+
+    // ── OpenCV for Android (TIER-2 VISION FALLBACK) ──
+    // UNCOMMENT when you are ready to implement the OpenCV matchTemplate pipeline.
+    // Download the Android SDK from https://opencv.org/releases/ and
+    // import the 'sdk' module, or use this community Maven artifact:
+    // implementation 'org.opencv:opencv-android:4.8.0'
+
+    // ── Testing ──
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
+}
+
+// ─── ProGuard rules reminder ───────────────────────────────────────
+// Add to proguard-rules.pro:
+//   -keep class com.flowbot.wordconnect.service.** { *; }
+//   -keep class com.flowbot.wordconnect.engine.** { *; }
