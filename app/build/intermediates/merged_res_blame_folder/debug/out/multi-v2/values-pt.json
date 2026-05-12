@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flowbot.app-mergeDebugResources-32:/values-pt/values-pt.xml",
+            "outputFile": "com.example.flowbot.app-mergeDebugResources-34:/values-pt/values-pt.xml",
             "map": [
                 {
                     "source": "C:\\Users\\TA19DC\\.gradle\\caches\\transforms-3\\9643920afc401bf92410edb017e2095b\\transformed\\core-1.12.0\\res\\values-pt\\values-pt.xml",

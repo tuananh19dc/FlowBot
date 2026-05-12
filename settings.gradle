@@ -1,8 +1,3 @@
-// ═══════════════════════════════════════════════════════════════════
-//  settings.gradle (Project Settings)
-//  FlowBot — Word Connect Automation Bot
-// ═══════════════════════════════════════════════════════════════════
-
 pluginManagement {
     repositories {
         google()
@@ -21,4 +16,7 @@ dependencyResolutionManagement {
 
 include ':app'
 
-// Không có module 'app' - source code nằm trực tiếp ở root
+// Chỉ cần khai báo tên module.
+// Khi bro đã để thư mục 'opencv' nằm ngay trong thư mục dự án FlowBot,
+// Android Studio sẽ tự động tìm thấy nó mà không cần trỏ đường dẫn dài dòng nữa.
+include ':opencv'

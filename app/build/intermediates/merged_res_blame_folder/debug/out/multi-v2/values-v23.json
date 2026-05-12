@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flowbot.app-mergeDebugResources-32:/values-v23/values-v23.xml",
+            "outputFile": "com.example.flowbot.app-mergeDebugResources-34:/values-v23/values-v23.xml",
             "map": [
                 {
                     "source": "C:\\Users\\TA19DC\\.gradle\\caches\\transforms-3\\97b54066efa82b41822102a71dc7c7d7\\transformed\\cardview-1.0.0\\res\\values-v23\\values-v23.xml",

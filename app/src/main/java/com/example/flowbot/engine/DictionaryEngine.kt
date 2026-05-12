@@ -1,209 +1,73 @@
-package com.flowbot.wordconnect.engine
+package com.example.flowbot.engine
 
-import android.content.res.Resources
-import com.flowbot.wordconnect.model.BoardState
-import com.flowbot.wordconnect.model.LetterTile
-import com.flowbot.wordconnect.model.SolvedWord
-import com.flowbot.wordconnect.model.WordSlot
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import android.content.Context
+import android.util.Log
+import com.example.flowbot.model.LetterTile
 import java.io.BufferedReader
 import java.io.InputStreamReader
 
-// ═══════════════════════════════════════════════════════════════════
-//  FILE: engine/DictionaryEngine.kt
-//  MODULE 3 (Part B): Loads dictionary into Trie; runs backtracking solver.
-//
-//  Solver contract:
-//  Input  → List<Char> (available letters), List<Int> (required lengths)
-//  Output → List<SolvedWord> sorted by (slot index, word)
-//
-//  Algorithm: Permutation-backtracking with Trie prefix pruning.
-//  Worst-case: O(n! * k) where n=letter count, k=word length.
-//  In practice the Trie prunes ~99% of branches after 2-3 chars.
-// ═══════════════════════════════════════════════════════════════════
-
-class DictionaryEngine(private val resources: Resources) {
-
-    val trie = Trie()
-
-    // ─── Initialisation ───────────────────────────────────────────
+class DictionaryEngine(private val context: Context) {
+    private val dictionary = mutableSetOf<String>()
 
     /**
-     * Load dictionary from [res/raw/dictionary.txt] into the Trie.
-     *
-     * File format: one lowercase/uppercase word per line.
-     * Lines starting with '#' are treated as comments and skipped.
-     *
-     * Must be called ONCE from a background coroutine (IO dispatcher)
-     * before [solve] is invoked.
-     *
-     * @param rawResId  e.g. R.raw.dictionary
-     * @param minLength Discard words shorter than this (default 2 — keeps "OW", "ON" etc.)
-     * @param maxLength Discard words longer than this (default 12 — covers all typical games)
+     * Nạp từ điển từ thư mục assets.
+     * Tool sẽ nạp toàn bộ vào HashSet để việc check từ có tốc độ O(1).
      */
-    suspend fun loadDictionary(
-        rawResId: Int,
-        minLength: Int = 2,
-        maxLength: Int = 12
-    ) = withContext(Dispatchers.IO) {
-        val stream = resources.openRawResource(rawResId)
-        BufferedReader(InputStreamReader(stream)).use { reader ->
-            reader.lineSequence()
-                .filter { line ->
-                    line.isNotBlank() &&
-                    !line.startsWith('#') &&
-                    line.length in minLength..maxLength
+    fun loadDictionary(fileName: String = "words.txt") {
+        dictionary.clear()
+        try {
+            val inputStream = context.assets.open(fileName)
+            val reader = BufferedReader(InputStreamReader(inputStream))
+            reader.forEachLine { word ->
+                val trimmed = word.trim().uppercase()
+                // Chỉ nạp từ có nghĩa (game thường từ 2 hoặc 3 chữ cái trở lên)
+                if (trimmed.isNotEmpty()) {
+                    dictionary.add(trimmed)
                 }
-                .forEach { line -> trie.insert(line.trim()) }
+            }
+            Log.i("FlowBot_Engine", "📚 Bộ não đã sẵn sàng với ${dictionary.size} từ vựng.")
+        } catch (e: Exception) {
+            Log.e("FlowBot_Engine", "❌ Lỗi: Không tìm thấy file từ điển $fileName.")
         }
-        trie.seal()
     }
 
-    // ─── Solver entry point ───────────────────────────────────────
-
     /**
-     * Solve the entire [board] — find a valid word for each unsolved [WordSlot].
-     *
-     * Returns a list of [SolvedWord]s.  One solution per slot (the first found).
-     * If a slot has no solution given the available letters, it is omitted.
-     *
-     * This function is CPU-intensive and must be called on a background dispatcher.
-     * The caller (AccessibilityService) should use `withContext(Dispatchers.Default)`.
-     *
-     * @param board The current parsed board state.
-     * @return      Ordered list of solutions ready for gesture dispatch.
+     * 🧠 THUẬT TOÁN NÂNG CẤP: Tìm từ có lọc theo giới hạn của Lưới (Region 1).
+     * @param minLength: Độ dài từ ngắn nhất tìm thấy trên lưới.
+     * @param maxLength: Độ dài từ dài nhất tìm thấy trên lưới.
      */
-    fun solve(board: BoardState): List<SolvedWord> {
-        check(trie.buildComplete) { "Dictionary not loaded yet — call loadDictionary() first." }
+    fun findAllValidWords(tiles: List<LetterTile>, minLength: Int, maxLength: Int): List<String> {
+        val availableChars = tiles.map { it.char }
+        val validWords = mutableListOf<String>()
 
-        val solutions = mutableListOf<SolvedWord>()
-        val remainingTiles = board.availableTiles.toMutableList()
+        Log.d("FlowBot_Engine", "⚙️ Đang lọc từ điển trong khoảng [$minLength - $maxLength] chữ cái...")
 
-        for (slot in board.slots) {
-            if (slot.isSolved) continue
-
-            val solution = findWordForSlot(slot, remainingTiles, board)
-            if (solution != null) {
-                solutions.add(solution)
-                // Remove used tiles so they can't be reused for the next slot
-                // (some games allow reuse — remove this block if needed)
-                solution.tiles.forEach { usedTile ->
-                    remainingTiles.remove(usedTile)
+        for (word in dictionary) {
+            // CHIẾN THUẬT LỌC 3 LỚP:
+            // 1. Độ dài từ phải nằm trong khoảng Lưới cho phép (Min-Max từ Region 1).
+            // 2. Độ dài từ không được vượt quá số lượng chữ cái hiện có trên mâm.
+            // 3. Phải ghép được từ các chữ cái đang có.
+            if (word.length in minLength..maxLength && word.length <= availableChars.size) {
+                if (canFormWord(word, availableChars)) {
+                    validWords.add(word)
                 }
             }
         }
 
-        return solutions
+        // Sắp xếp: Từ ngắn vuốt trước, dài vuốt sau (hoặc ngược lại tùy bro muốn).
+        return validWords.sortedWith(compareBy({ it.length }, { it }))
     }
 
-    // ─── Core backtracking ────────────────────────────────────────
-
     /**
-     * Find a word for a single [slot] using the given [availableTiles].
-     *
-     * Strategy:
-     * 1. Pre-filter tiles to only those matching any known partial letters in the slot.
-     * 2. Run DFS/backtracking, pruning via [Trie.hasPrefix].
-     * 3. On first complete word that matches [slot.length], return it.
+     * Kiểm tra khả năng ghép từ (Sử dụng cơ chế Pool để tránh dùng trùng chữ cái).
      */
-    private fun findWordForSlot(
-        slot: WordSlot,
-        availableTiles: List<LetterTile>,
-        board: BoardState
-    ): SolvedWord? {
-        val target = slot.length
-        val usedFlags = BooleanArray(availableTiles.size) { false }
-        val pathTiles = mutableListOf<LetterTile>()
-
-        fun backtrack(depth: Int, currentWord: StringBuilder): SolvedWord? {
-            // ── Pruning: current prefix not in Trie → dead branch ──
-            if (depth > 0 && !trie.hasPrefix(currentWord.toString())) return null
-
-            // ── Check slot's pre-filled constraints at this depth ──
-            //    e.g. if slot.filledLetters[0]='O', first char must be 'O'
-            val knownChar = slot.filledLetters[depth - 1]
-            if (depth > 0 && knownChar != null && currentWord.last() != knownChar) return null
-
-            // ── Success condition ──
-            if (depth == target) {
-                if (trie.contains(currentWord.toString())) {
-                    return SolvedWord(
-                        word = currentWord.toString(),
-                        tiles = pathTiles.toList(),
-                        matchedSlot = slot
-                    )
-                }
-                return null
-            }
-
-            // ── Recurse: try each unused tile ──
-            for (i in availableTiles.indices) {
-                if (usedFlags[i]) continue
-
-                val tile = availableTiles[i]
-                val ch = tile.char
-
-                // Apply slot constraint for this position
-                val requiredChar = slot.filledLetters[depth]
-                if (requiredChar != null && ch != requiredChar) continue
-
-                usedFlags[i] = true
-                pathTiles.add(tile)
-                currentWord.append(ch)
-
-                val result = backtrack(depth + 1, currentWord)
-                if (result != null) return result   // ← First solution wins; remove for ALL solutions
-
-                // Undo
-                usedFlags[i] = false
-                pathTiles.removeAt(pathTiles.size - 1)
-                currentWord.deleteCharAt(currentWord.length - 1)
-            }
-
-            return null
-        }
-
-        return backtrack(0, StringBuilder())
-    }
-
-    // ─── Utility: find ALL words of a given length ─────────────────
-
-    /**
-     * Alternative solver: generates ALL valid words of [length] from [chars].
-     * Useful for bonus-word discovery (words not required by the board).
-     *
-     * @param chars  Available characters (may contain duplicates).
-     * @param length Exact word length required.
-     * @return       Alphabetically sorted list of valid words.
-     */
-    fun findAllWords(chars: List<Char>, length: Int): List<String> {
-        check(trie.buildComplete) { "Dictionary not loaded yet." }
-
-        val results = mutableListOf<String>()
-        val usedFlags = BooleanArray(chars.size) { false }
-
-        fun backtrack(depth: Int, current: StringBuilder) {
-            if (!trie.hasPrefix(current.toString())) return
-
-            if (depth == length) {
-                if (trie.contains(current.toString())) {
-                    results.add(current.toString())
-                }
-                return
-            }
-
-            for (i in chars.indices) {
-                if (usedFlags[i]) continue
-                usedFlags[i] = true
-                current.append(chars[i])
-                backtrack(depth + 1, current)
-                current.deleteCharAt(current.length - 1)
-                usedFlags[i] = false
+    private fun canFormWord(word: String, availableChars: List<Char>): Boolean {
+        val pool = availableChars.toMutableList()
+        for (char in word) {
+            if (!pool.remove(char)) {
+                return false
             }
         }
-
-        backtrack(0, StringBuilder())
-        return results.distinct().sorted()
+        return true
     }
 }

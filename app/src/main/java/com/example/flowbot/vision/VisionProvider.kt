@@ -1,295 +1,275 @@
-package com.flowbot.wordconnect.vision
+package com.example.flowbot.vision
 
 import android.graphics.Bitmap
-import android.graphics.Rect
+import android.graphics.Color
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
-import com.flowbot.wordconnect.model.BoardState
-import com.flowbot.wordconnect.model.LetterTile
-import com.flowbot.wordconnect.model.RegionOfInterest
-import com.flowbot.wordconnect.model.WordSlot
+import com.example.flowbot.model.*
+import com.example.flowbot.service.RegionOfInterest
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
+import kotlin.math.atan2
 
-// ═══════════════════════════════════════════════════════════════════
-//  FILE: vision/VisionInterface.kt + NodeScanner.kt
-//  MODULE 2: Screen scanning & character extraction.
-//
-//  Two-tier design:
-//  ┌─────────────────────────────────────────────────────────────┐
-//  │  Tier 1 (PRIMARY)   — AccessibilityNodeInfo tree dump       │
-//  │  Tier 2 (FALLBACK)  — OpenCV matchTemplate on screenshot    │
-//  └─────────────────────────────────────────────────────────────┘
-//  The [VisionProvider] interface decouples the two implementations.
-// ═══════════════════════════════════════════════════════════════════
-
-// ─── Vision Provider Interface ────────────────────────────────────
-
-/**
- * Contract for any screen-reading strategy.
- * Implement [AccessibilityNodeScanner] for Tier 1 (default).
- * Implement [OpenCvVisionProvider] for Tier 2 (canvas-based games).
- */
 interface VisionProvider {
-    /**
-     * Extract the full board state from the current screen.
-     *
-     * @param roiGrid   Region of Interest for the blank tile grid (Region 1 / top).
-     * @param roiWheel  Region of Interest for the letter wheel (Region 2 / bottom).
-     * @return          Parsed [BoardState] or null if extraction failed.
-     */
-    fun extractBoard(roiGrid: RegionOfInterest, roiWheel: RegionOfInterest): BoardState?
+    suspend fun extractBoard(
+        rootNode: AccessibilityNodeInfo?, screenshot: Bitmap?,
+        roiGrid: RegionOfInterest, roiWheel: RegionOfInterest
+    ): BoardState?
+
+    fun extractGridLimits(screenshot: Bitmap, roiGrid: RegionOfInterest): Pair<Int, Int>?
 }
 
-// ─── Tier 1: Accessibility Node Scanner ───────────────────────────
+class PureMlKitVisionProvider : VisionProvider {
 
-/**
- * PRIMARY vision strategy using AccessibilityNodeInfo.
- *
- * HOW IT WORKS:
- * 1. We receive the root [AccessibilityNodeInfo] from the service.
- * 2. We DFS-traverse the tree, collecting nodes whose [Rect] falls inside
- *    either ROI and whose text is a single alphabetic character.
- * 3. Nodes inside roiGrid  → interpreted as blank-tile slots (we count them).
- * 4. Nodes inside roiWheel → interpreted as available letter tiles.
- *
- * LIMITATION: Games using Canvas/GL rendering (no View hierarchy) return
- * an empty or near-empty node tree.  In that case [extractBoard] returns
- * null, triggering the OpenCV fallback.
- */
-class AccessibilityNodeScanner(
-    private var rootNode: AccessibilityNodeInfo?
-) : VisionProvider {
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    /** Update the root node reference when a new window/content event fires. */
-    fun updateRoot(node: AccessibilityNodeInfo?) {
-        rootNode = node
+    override fun extractGridLimits(screenshot: Bitmap, roiGrid: RegionOfInterest): Pair<Int, Int>? {
+        return null // Đã bỏ dùng Region 1
     }
 
-    override fun extractBoard(
-        roiGrid: RegionOfInterest,
-        roiWheel: RegionOfInterest
-    ): BoardState? {
-        val root = rootNode ?: return null
+    override suspend fun extractBoard(
+        rootNode: AccessibilityNodeInfo?, screenshot: Bitmap?,
+        roiGrid: RegionOfInterest, roiWheel: RegionOfInterest
+    ): BoardState? = coroutineScope {
+        if (screenshot == null) return@coroutineScope null
 
-        val gridNodes  = mutableListOf<AccessibilityNodeInfo>()
-        val wheelNodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            val safeLeft = Math.max(0, roiWheel.bounds.left)
+            val safeTop = Math.max(0, roiWheel.bounds.top)
+            val width = Math.min(screenshot.width - safeLeft, roiWheel.bounds.width())
+            val height = Math.min(screenshot.height - safeTop, roiWheel.bounds.height())
 
-        // ── Traverse the entire node tree ──
-        collectNodes(root, roiGrid, roiWheel, gridNodes, wheelNodes)
+            val wheelBmp = Bitmap.createBitmap(screenshot, safeLeft, safeTop, width, height)
 
-        // ── Sanity check: if both lists are empty the game uses Canvas → fallback ──
-        if (gridNodes.isEmpty() && wheelNodes.isEmpty()) {
-            return null  // Signal to caller: use VisionFallback
-        }
+            val blobs = findTextBlobs(wheelBmp)
+            val cx = width / 2.0f
+            val cy = height / 2.0f
+            val rx = width / 2.0
+            val ry = height / 2.0
 
-        val slots = buildWordSlots(gridNodes)
-        val tiles = buildLetterTiles(wheelNodes)
-
-        if (tiles.isEmpty()) return null  // Nothing actionable
-
-        return BoardState(slots = slots, availableTiles = tiles)
-    }
-
-    // ─── Private helpers ──────────────────────────────────────────
-
-    /**
-     * Recursive DFS traversal of the AccessibilityNodeInfo tree.
-     *
-     * Nodes are collected only if their screen bounds intersect a ROI AND
-     * their text is meaningful (single alpha char or non-empty for grid slots).
-     *
-     * Important: always call [AccessibilityNodeInfo.recycle] on nodes you
-     * obtained via getChild() when done — memory leak otherwise on older APIs.
-     */
-    private fun collectNodes(
-        node: AccessibilityNodeInfo?,
-        roiGrid: RegionOfInterest,
-        roiWheel: RegionOfInterest,
-        gridOut: MutableList<AccessibilityNodeInfo>,
-        wheelOut: MutableList<AccessibilityNodeInfo>
-    ) {
-        if (node == null) return
-
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-
-        val text = node.text?.toString() ?: ""
-
-        // ── Check if this node belongs to Region 1 (blank grid) ──
-        if (roiGrid.contains(bounds)) {
-            // Grid nodes may be blank (empty text) — we still count them as slots
-            gridOut.add(node)
-        }
-
-        // ── Check if this node belongs to Region 2 (letter wheel) ──
-        if (roiWheel.contains(bounds) && text.length == 1 && text[0].isLetter()) {
-            wheelOut.add(node)
-        }
-
-        // ── Recurse into children ──
-        for (i in 0 until node.childCount) {
-            try {
-                val child = node.getChild(i)
-                collectNodes(child, roiGrid, roiWheel, gridOut, wheelOut)
-                // NOTE: Do NOT recycle 'child' here if you keep a reference in the lists.
-                // Recycle only ephemeral nodes you don't retain.
-            } catch (e: Exception) {
-                // getChild() can throw if the tree mutates during traversal
-                // (e.g. animation or rapid screen change). Silently skip.
+            val validBlobs = blobs.filter { rect ->
+                val dx = rect.exactCenterX() - cx
+                val dy = rect.exactCenterY() - cy
+                val ellipseValue = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+                ellipseValue > 0.02 && ellipseValue < 1.2
             }
-        }
-    }
 
-    /**
-     * Convert raw [AccessibilityNodeInfo] grid nodes into [WordSlot]s.
-     *
-     * Heuristic: nodes are grouped into rows by their Y-coordinate band.
-     * Each row becomes one [WordSlot] whose length = number of nodes in that row.
-     */
-    private fun buildWordSlots(gridNodes: List<AccessibilityNodeInfo>): List<WordSlot> {
-        if (gridNodes.isEmpty()) return emptyList()
+            if (validBlobs.isEmpty()) return@coroutineScope null
 
-        val slots = mutableListOf<WordSlot>()
-        val bounds = Rect()
+            val sortedBlobs = validBlobs.sortedBy { rect ->
+                val angleDeg = Math.toDegrees(atan2((rect.exactCenterY() - cy).toDouble(), (rect.exactCenterX() - cx).toDouble()))
+                (angleDeg + 450) % 360
+            }
 
-        // Group by approximate Y centre (±30 px tolerance for same row)
-        val rows = mutableMapOf<Int, MutableList<AccessibilityNodeInfo>>()
-        for (node in gridNodes) {
-            node.getBoundsInScreen(bounds)
-            val cy = bounds.exactCenterY().toInt()
-            val rowKey = rows.keys.firstOrNull { kotlin.math.abs(it - cy) < 30 } ?: cy
-            rows.getOrPut(rowKey) { mutableListOf() }.add(node)
-        }
+            val finalTiles = mutableListOf<LetterTile>()
 
-        // Sort rows top-to-bottom; each row = one word slot
-        rows.keys.sorted().forEachIndexed { rowIdx, rowKey ->
-            val rowNodes = rows[rowKey]!!
+            val deferredResults = sortedBlobs.map { blob ->
+                async {
+                    val pad = 20
+                    val gap = 50
+                    val bWidth = blob.width()
+                    val bHeight = blob.height()
 
-            // Read pre-filled letters (green/highlighted tiles already solved)
-            val filledMap = mutableMapOf<Int, Char>()
-            rowNodes.sortedBy { n ->
-                val b = Rect(); n.getBoundsInScreen(b); b.left
-            }.forEachIndexed { colIdx, n ->
-                val t = n.text?.toString() ?: ""
-                if (t.length == 1 && t[0].isLetter()) {
-                    filledMap[colIdx] = t[0].uppercaseChar()
+                    val cleanBmp = Bitmap.createBitmap(bWidth * 3 + gap * 2 + pad * 2, bHeight + pad * 2, Bitmap.Config.ARGB_8888)
+                    cleanBmp.eraseColor(Color.WHITE)
+
+                    var topHalfPixels = 0
+                    var bottomHalfPixels = 0
+                    val halfHeightY = blob.top + bHeight / 2
+
+                    for (y in blob.top..blob.bottom) {
+                        for (x in blob.left..blob.right) {
+                            val color = wheelBmp.getPixel(x, y)
+                            val r = Color.red(color); val g = Color.green(color); val b = Color.blue(color)
+
+                            if ((r * 0.299 + g * 0.587 + b * 0.114).toInt() < 190) {
+                                val py = y - blob.top + pad
+                                val px = x - blob.left + pad
+
+                                cleanBmp.setPixel(px, py, Color.BLACK)
+                                cleanBmp.setPixel(px + bWidth + gap, py, Color.BLACK)
+                                cleanBmp.setPixel(px + (bWidth + gap) * 2, py, Color.BLACK)
+
+                                if (y < halfHeightY) topHalfPixels++ else bottomHalfPixels++
+                            }
+                        }
+                    }
+
+                    val image = InputImage.fromBitmap(cleanBmp, 0)
+                    val visionText = suspendCoroutine<com.google.mlkit.vision.text.Text> { cont ->
+                        recognizer.process(image)
+                            .addOnSuccessListener { cont.resume(it) }
+                            .addOnFailureListener { cont.resumeWithException(it) }
+                    }
+
+                    val rawAiOutput = visionText.text.trim().uppercase()
+                    Log.d("FlowBot_Debug", "🔎 Clone x3 -> AI đọc được: [$rawAiOutput]")
+
+                    var correctedText = rawAiOutput
+                        .replace("0", "O")
+                        .replace("()", "O")
+                        .replace("[]", "O")
+                        .replace("1", "I")
+                        .replace("|", "I")
+                        .replace("!", "I")
+                        .replace("[", "L")
+                        .replace("]", "L")
+                        .replace("(", "C")
+                        .replace("<", "C")
+                        .replace("3", "B")
+
+                    val cleanText = correctedText.filter { it.isLetter() }
+                    val aspectRatio = bWidth.toFloat() / bHeight.toFloat()
+
+                    if (cleanText.isNotEmpty()) {
+                        var finalChar = cleanText[0]
+
+                        // Cân điện tử cho W/M
+                        if (finalChar == 'W' || finalChar == 'M') {
+                            finalChar = if (topHalfPixels > bottomHalfPixels) 'W' else 'M'
+                        }
+
+                        val globalRect = android.graphics.Rect(
+                            safeLeft + blob.left, safeTop + blob.top,
+                            safeLeft + blob.right, safeTop + blob.bottom
+                        )
+                        LetterTile(finalChar, globalRect)
+                    } else {
+                        // 🛟 PHAO CỨU SINH TỨ TƯỢNG (BẢN UPDATE: CÂN TRÁI/PHẢI)
+                        if (aspectRatio < 0.45f) {
+                            Log.w("FlowBot_Debug", "🛟 Dáng siêu gầy (ratio=$aspectRatio) -> CHỐT CHỮ [I]")
+                            val globalRect = android.graphics.Rect(safeLeft + blob.left, safeTop + blob.top, safeLeft + blob.right, safeTop + blob.bottom)
+                            LetterTile('I', globalRect)
+                        } else {
+                            val pad_analysis = 30
+                            val analysisBmp = Bitmap.createBitmap(bWidth + pad_analysis * 2, bHeight + pad_analysis * 2, Bitmap.Config.ARGB_8888)
+                            analysisBmp.eraseColor(Color.WHITE)
+
+                            for (y in blob.top..blob.bottom) {
+                                for (x in blob.left..blob.right) {
+                                    val color = wheelBmp.getPixel(x, y)
+                                    val r = Color.red(color); val g = Color.green(color); val b = Color.blue(color)
+                                    if ((r * 0.299 + g * 0.587 + b * 0.114).toInt() < 190) {
+                                        analysisBmp.setPixel(x - blob.left + pad_analysis, y - blob.top + pad_analysis, Color.BLACK)
+                                    }
+                                }
+                            }
+
+                            var tl = 0; var tr = 0; var bl = 0; var br = 0
+                            val midY = pad_analysis + (bHeight / 2)
+                            val midX = pad_analysis + (bWidth / 2)
+
+                            for (y in pad_analysis until pad_analysis + bHeight) {
+                                for (x in pad_analysis until pad_analysis + bWidth) {
+                                    if (analysisBmp.getPixel(x, y) == Color.BLACK) {
+                                        if (y < midY) {
+                                            if (x < midX) tl++ else tr++
+                                        } else {
+                                            if (x < midX) bl++ else br++
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 🟢 LOGIC MỚI: TÍNH TỔNG NỬA TRÁI VÀ NỬA PHẢI
+                            val leftSum = tl + bl
+                            val rightSum = tr + br
+
+                            val finalChar = if (leftSum > rightSum * 1.3f) {
+                                // Nửa TRÁI nặng hơn hẳn (Có cột sống bên trái) -> L hoặc E
+                                // Nếu góc Trên-Phải có nét gạch ngang -> E, ngược lại -> L
+                                if (tr > tl * 0.20f) 'E' else 'L'
+                            } else if (rightSum > leftSum * 1.2f) {
+                                // Nửa PHẢI nặng hơn -> J
+                                'J'
+                            } else {
+                                // TRÁI PHẢI cân bằng -> Các chữ tròn như O, Q
+                                if (br > bl * 1.15f) 'Q' else 'O'
+                            }
+
+                            Log.w("FlowBot_Debug", "🛟 Cân Trái/Phải (Trái:$leftSum, Phải:$rightSum) -> CHỐT CHỮ [$finalChar]")
+
+                            val globalRect = android.graphics.Rect(safeLeft + blob.left, safeTop + blob.top, safeLeft + blob.right, safeTop + blob.bottom)
+                            LetterTile(finalChar, globalRect)
+                        }
+                    }
                 }
             }
 
-            slots.add(
-                WordSlot(
-                    rowIndex = rowIdx,
-                    length = rowNodes.size,
-                    filledLetters = filledMap
-                )
-            )
-        }
+            val results = deferredResults.awaitAll()
+            for (tile in results) {
+                if (tile != null) finalTiles.add(tile)
+            }
 
-        return slots
-    }
+            return@coroutineScope BoardState(slots = emptyList(), availableTiles = finalTiles)
 
-    /**
-     * Convert raw wheel [AccessibilityNodeInfo] nodes into [LetterTile]s.
-     *
-     * Each node with a single alphabetic text character becomes one [LetterTile].
-     * Tiles are indexed clockwise from the topmost tile (index 0).
-     */
-    private fun buildLetterTiles(wheelNodes: List<AccessibilityNodeInfo>): List<LetterTile> {
-        val bounds = Rect()
-
-        // Sort by angle from wheel centre (clockwise from top = 12 o'clock)
-        val withBounds = wheelNodes.mapNotNull { node ->
-            node.getBoundsInScreen(bounds)
-            val text = node.text?.toString() ?: return@mapNotNull null
-            if (text.length != 1 || !text[0].isLetter()) return@mapNotNull null
-            Pair(node, Rect(bounds))
-        }
-
-        // Compute wheel centre as average of all tile centres
-        val cx = withBounds.map { it.second.exactCenterX() }.average().toFloat()
-        val cy = withBounds.map { it.second.exactCenterY() }.average().toFloat()
-
-        // Sort clockwise by atan2 angle (0 = top, increasing clockwise)
-        val sorted = withBounds.sortedBy { (_, b) ->
-            val dx = b.exactCenterX() - cx
-            val dy = b.exactCenterY() - cy
-            // atan2 normally 0=right; we shift -PI/2 so 0=top, then normalise to [0, 2PI)
-            var angle = Math.atan2(dy.toDouble(), dx.toDouble()) + Math.PI / 2
-            if (angle < 0) angle += 2 * Math.PI
-            angle
-        }
-
-        return sorted.mapIndexed { idx, (node, b) ->
-            LetterTile(
-                char = node.text.toString()[0].uppercaseChar(),
-                bounds = b,
-                index = idx
-            )
+        } catch (e: Exception) {
+            Log.e("FlowBot_Vision", "❌ Lỗi hệ thống: ${e.message}")
+            return@coroutineScope null
         }
     }
-}
 
-// ─── Tier 2: OpenCV Vision Fallback ───────────────────────────────
+    private fun findTextBlobs(bitmap: Bitmap): List<android.graphics.Rect> {
+        val width = bitmap.width
+        val height = bitmap.height
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val visited = BooleanArray(width * height)
+        val blobs = mutableListOf<android.graphics.Rect>()
+        val qX = IntArray(width * height); val qY = IntArray(width * height)
 
-/**
- * FALLBACK vision strategy for games using Canvas/OpenGL rendering
- * (where the AccessibilityNodeInfo tree has no text content).
- *
- * ╔══════════════════════════════════════════════════════════════╗
- * ║  PLACEHOLDER — OpenCV Integration Point                     ║
- * ║                                                              ║
- * ║  TO IMPLEMENT:                                               ║
- * ║  1. Add dependency in build.gradle:                         ║
- * ║       implementation 'org.opencv:opencv-android:4.8.0'      ║
- * ║                                                              ║
- * ║  2. In extractBoard():                                       ║
- * ║     a. Capture screenshot via MediaProjection API           ║
- * ║        (requires FOREGROUND_SERVICE + user consent prompt)   ║
- * ║     b. Crop to roiGrid.rect  → Mat gridMat                  ║
- * ║        Crop to roiWheel.rect → Mat wheelMat                 ║
- * ║     c. For each character template in assets/templates/:     ║
- * ║          Imgproc.matchTemplate(wheelMat, template, result,   ║
- * ║              Imgproc.TM_CCOEFF_NORMED)                      ║
- * ║          Core.minMaxLoc(result) → if maxVal > 0.8 → match   ║
- * ║          Record (char, location) pair                        ║
- * ║     d. Convert pixel locations → LetterTile with Rect        ║
- * ║     e. For blank grid: detect empty rounded-rect tiles by    ║
- * ║        contour detection (Imgproc.findContours) → count per  ║
- * ║        row → build WordSlot list                             ║
- * ║                                                              ║
- * ║  TEMPLATE ASSETS:                                            ║
- * ║  Store 26 PNG crops (A.png … Z.png) of each letter as it    ║
- * ║  appears in the target game's font, at 1x resolution.        ║
- * ║  Capture them once per game version.                         ║
- * ╚══════════════════════════════════════════════════════════════╝
- */
-class OpenCvVisionProvider : VisionProvider {
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val idx = y * width + x
+                if (visited[idx]) continue
+                val color = pixels[idx]
+                val r = (color shr 16) and 0xFF; val g = (color shr 8) and 0xFF; val b = color and 0xFF
 
-    /**
-     * [PLACEHOLDER] Extract board via screenshot + OpenCV template matching.
-     *
-     * Returns null until OpenCV integration is complete.
-     * The [WordConnectAccessibilityService] logs a warning when this returns null.
-     */
-    override fun extractBoard(
-        roiGrid: RegionOfInterest,
-        roiWheel: RegionOfInterest
-    ): BoardState? {
-        // TODO: Implement OpenCV matchTemplate pipeline (see Javadoc above).
-        //
-        // Step 1: captureScreenshot() → Bitmap
-        // Step 2: cropToBitmap(bitmap, roiGrid.rect) → Mat
-        // Step 3: cropToBitmap(bitmap, roiWheel.rect) → Mat
-        // Step 4: runTemplateMatching(wheelMat) → List<Pair<Char, Rect>>
-        // Step 5: buildWordSlots via contour counting on gridMat
-        // Step 6: Return BoardState(slots, tiles)
+                val gray = (r * 0.299 + g * 0.587 + b * 0.114).toInt()
 
-        android.util.Log.w("FlowBot/Vision", "OpenCV fallback not yet implemented — returning null.")
-        return null
+                if (gray < 190) {
+                    var minX = x; var maxX = x; var minY = y; var maxY = y; var area = 0
+                    var head = 0; var tail = 0
+                    qX[tail] = x; qY[tail] = y; tail++; visited[idx] = true
+
+                    while (head < tail) {
+                        val cx = qX[head]; val cy = qY[head]; head++
+                        area++
+                        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx
+                        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy
+
+                        val dirs = intArrayOf(-1, 0, 1, 0, 0, -1, 0, 1)
+                        for (i in 0 until 4) {
+                            val nx = cx + dirs[i * 2]; val ny = cy + dirs[i * 2 + 1]
+                            if (nx in 0 until width && ny in 0 until height) {
+                                val nIdx = ny * width + nx
+                                if (!visited[nIdx]) {
+                                    val nc = pixels[nIdx]
+                                    val nr = (nc shr 16) and 0xFF; val ng = (nc shr 8) and 0xFF; val nb = nc and 0xFF
+                                    val ngray = (nr * 0.299 + ng * 0.587 + nb * 0.114).toInt()
+
+                                    if (ngray < 190) {
+                                        visited[nIdx] = true; qX[tail] = nx; qY[tail] = ny; tail++
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (area > (width * height * 0.001) && area < (width * height * 0.25)) {
+                        blobs.add(android.graphics.Rect(minX, minY, maxX, maxY))
+                    }
+                } else {
+                    visited[idx] = true
+                }
+            }
+        }
+        return blobs
     }
-
-    // ── Stub helpers (uncomment and implement when adding OpenCV) ──
-
-    // private fun captureScreenshot(): Bitmap? { ... }
-    // private fun Bitmap.cropToMat(rect: Rect): org.opencv.core.Mat { ... }
-    // private fun runTemplateMatching(mat: org.opencv.core.Mat): List<Pair<Char, Rect>> { ... }
-    // private fun countBlankSlots(mat: org.opencv.core.Mat): List<WordSlot> { ... }
 }

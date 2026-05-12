@@ -1,0 +1,12 @@
+# ninja log v5
+1	316	8001783481930088	CMakeFiles/opencv_jni_shared.dir/dummy.cpp.o	fb2072c23046d9cf
+318	849	8001783485723801	libopencv_jni_shared.a	223b01220c5b6055
+1	14	0	clean	538b01e378979aa9
+4	887	8001921080537244	CMakeFiles/opencv_jni_shared.dir/dummy.cpp.o	fb2072c23046d9cf
+888	1183	8001921082536593	libopencv_jni_shared.a	223b01220c5b6055
+1	13	0	clean	538b01e378979aa9
+1	767	8002634334992106	CMakeFiles/opencv_jni_shared.dir/dummy.cpp.o	fb2072c23046d9cf
+768	1147	8002634338362437	libopencv_jni_shared.a	223b01220c5b6055
+2	16	0	clean	538b01e378979aa9
+0	443	8002665815715878	CMakeFiles/opencv_jni_shared.dir/dummy.cpp.o	fb2072c23046d9cf
+444	627	8002665817203804	libopencv_jni_shared.a	223b01220c5b6055

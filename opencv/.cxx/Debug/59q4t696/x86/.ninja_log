@@ -1,0 +1,6 @@
+# ninja log v5
+0	14	0	clean	538b01e378979aa9
+0	11	0	clean	538b01e378979aa9
+0	11	0	clean	538b01e378979aa9
+1	105	8002687282871989	CMakeFiles/opencv_jni_shared.dir/dummy.cpp.o	e5dbe521683528c2
+106	212	8002687283742009	libopencv_jni_shared.a	223b01220c5b6055

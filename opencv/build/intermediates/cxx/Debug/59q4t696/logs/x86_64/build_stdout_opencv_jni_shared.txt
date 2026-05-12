@@ -1,0 +1,2 @@
+ninja: Entering directory `C:\Users\TA19DC\Documents\FlowBot\opencv\.cxx\Debug\59q4t696\x86_64'
+ninja: no work to do.

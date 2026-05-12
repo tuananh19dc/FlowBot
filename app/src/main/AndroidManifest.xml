@@ -18,8 +18,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/sym_def_app_icon"
-        android:label="FlowBot"
+        android:icon="@drawable/icon"
+        android:label="Flow Word Madness"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar">
 

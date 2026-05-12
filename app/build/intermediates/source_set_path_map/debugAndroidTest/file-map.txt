@@ -1,0 +1,6 @@
+com.example.flowbot.test.app-jetified-annotation-experimental-1.3.0-0 C:\Users\TA19DC\.gradle\caches\transforms-3\29917b4f688691b63aada667c4443798\transformed\jetified-annotation-experimental-1.3.0\res
+com.example.flowbot.test.app-jetified-core-1.5.0-1 C:\Users\TA19DC\.gradle\caches\transforms-3\905ab3d0ca1273b0fa703c8b7f878ad2\transformed\jetified-core-1.5.0\res
+com.example.flowbot.test.app-androidTest-2 C:\Users\TA19DC\Documents\FlowBot\app\build\generated\res\resValues\androidTest\debug
+com.example.flowbot.test.app-mergeDebugAndroidTestResources-3 C:\Users\TA19DC\Documents\FlowBot\app\build\intermediates\incremental\debugAndroidTest\mergeDebugAndroidTestResources\merged.dir
+com.example.flowbot.test.app-mergeDebugAndroidTestResources-4 C:\Users\TA19DC\Documents\FlowBot\app\build\intermediates\incremental\debugAndroidTest\mergeDebugAndroidTestResources\stripped.dir
+com.example.flowbot.test.app-merged_res-5 C:\Users\TA19DC\Documents\FlowBot\app\build\intermediates\merged_res\debugAndroidTest
